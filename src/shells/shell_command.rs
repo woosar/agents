@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use portable_pty::CommandBuilder;
 
 use crate::ipc::IpcEndpoint;
+use crate::process::pty_command;
 use crate::store::TerminalCommand;
 
 /// Which shell new terminals run.
@@ -44,7 +45,7 @@ impl ShellCommand {
         let mut command = match &self.program {
             Program::Login => CommandBuilder::new_default_prog(),
             Program::Named(program) => {
-                let mut command = CommandBuilder::new(program);
+                let mut command = pty_command(program);
                 command.args(&self.args);
                 command
             }

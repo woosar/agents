@@ -5,6 +5,7 @@ use portable_pty::CommandBuilder;
 use super::{SessionPlan, SessionStore};
 use crate::agents::{AgentId, AgentKind, SessionId};
 use crate::ipc::IpcEndpoint;
+use crate::process::{pty_command, runs_in_cmd};
 use crate::status::HookFiles;
 use crate::store::{Config, HookInjection};
 
@@ -37,8 +38,9 @@ impl LaunchContext {
 
     /// The full command for one launch; `name` labels a new Claude session.
     pub fn command(&self, kind: AgentKind, agent: AgentId, cwd: &Path, plan: &SessionPlan, name: &str) -> CommandBuilder {
-        let mut command = CommandBuilder::new(self.config.program(kind));
-        command.args(self.args(kind, plan, name));
+        let mut command = pty_command(self.config.program(kind));
+        let name = if runs_in_cmd(&command) { without_cmd_syntax(name) } else { name.to_string() };
+        command.args(self.args(kind, plan, &name));
         command.cwd(cwd);
         command.env(IpcEndpoint::ENV, self.endpoint.to_string());
         command.env(IpcEndpoint::AGENT_ENV, agent.to_string());
@@ -61,6 +63,12 @@ impl LaunchContext {
     }
 }
 
+/// The name without characters `cmd.exe` acts on. Agents name their successors,
+/// so a name must not be able to run a command.
+fn without_cmd_syntax(name: &str) -> String {
+    name.replace(|c: char| c.is_control() || "&|<>^%!\"()".contains(c), "_")
+}
+
 fn session_args(kind: AgentKind, plan: &SessionPlan) -> Vec<String> {
     match (kind, plan) {
         (AgentKind::Claude, SessionPlan::Assign(id)) => vec!["--session-id".into(), id.to_string()],
@@ -75,6 +83,12 @@ fn session_args(kind: AgentKind, plan: &SessionPlan) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::agents::SessionId;
+
+    #[test]
+    fn names_cannot_carry_cmd_syntax() {
+        assert_eq!(without_cmd_syntax("fix \"a\"&calc %PATH%"), "fix _a__calc _PATH_");
+        assert_eq!(without_cmd_syntax("größe-fix 2"), "größe-fix 2");
+    }
 
     #[test]
     fn session_flags_per_cli() {

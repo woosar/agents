@@ -87,6 +87,24 @@ mod tests {
     fn runs_a_program_and_reports_output_and_exit() {
         let mut command = if cfg!(windows) { CommandBuilder::new("cmd.exe") } else { CommandBuilder::new("sh") };
         command.args(if cfg!(windows) { ["/c", "echo hello-from-pty"] } else { ["-c", "echo hello-from-pty"] });
+        assert_prints(command, "hello-from-pty");
+    }
+
+    /// How npm installs CLIs, in a directory like `C:\Program Files\nodejs`.
+    #[cfg(windows)]
+    #[test]
+    fn runs_an_npm_cli_from_a_directory_with_spaces() {
+        let dir = std::env::temp_dir().join(format!("agents npm {}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("copilot"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.join("copilot.cmd"), "@echo got [%~1] [%~2]\r\n").unwrap();
+        let mut command = crate::process::pty_command(dir.join("copilot"));
+        command.args(["--plugin-dir", "C:\\some dir\\x"]);
+        assert_prints(command, "got [--plugin-dir] [C:\\some dir\\x]");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn assert_prints(command: CommandBuilder, expected: &str) {
         let (out_tx, out_rx) = mpsc::channel();
         let (exit_tx, exit_rx) = mpsc::channel();
         let on_output = move |b| {
@@ -98,7 +116,7 @@ mod tests {
         let mut session = PtySession::spawn(command, PaneSize::new(10, 60), on_output, on_exit).unwrap();
         let mut screen = TerminalScreen::new(PaneSize::new(10, 60));
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !screen.screen().contents().contains("hello-from-pty") {
+        while !screen.screen().contents().contains(expected) {
             assert!(Instant::now() < deadline, "no output: {:?}", screen.screen().contents());
             if let Ok(bytes) = out_rx.recv_timeout(Duration::from_millis(200)) {
                 // ConPTY asks for the cursor position first and waits for the answer.
