@@ -33,7 +33,7 @@ enum FolderKind {
 /// What the browser asks its owner to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Browsed {
-    /// Open the repository this folder belongs to.
+    /// Open this folder, or the repository it belongs to.
     Pick(PathBuf),
     Cancel,
 }
@@ -41,7 +41,7 @@ pub enum Browsed {
 /// A folder browser, ported from grove: lists the subfolders of one folder
 /// (the drives above a drive root on Windows), typing filters them, and typing a
 /// path that ends in `\` or `/` jumps there. Checkouts are marked; `⏎` on one
-/// picks it, on any other folder goes into it.
+/// picks it, on any other folder goes into it. `ctrl-s` picks the folder shown.
 #[derive(Debug, Clone, Default)]
 pub struct DirBrowser {
     /// `None` lists the drives.
@@ -268,12 +268,12 @@ impl DirBrowser {
             })
             .collect();
         if lines.is_empty() && self.error.is_none() {
-            let msg = if self.filter.value().is_empty() { "no folders here: ← goes up" } else { "no folder matches: esc clears the filter" };
+            let msg = if self.filter.value().is_empty() { "no folders in here: ctrl-s opens this one, ← goes up" } else { "no folder matches: esc clears the filter" };
             lines.push(Line::from(Span::styled(msg, t.dimmed())));
         }
         f.render_widget(Paragraph::new(lines), list);
         f.render_widget(
-            Paragraph::new(t.hints(&[("→/←", "in/up"), (glyphs::ENTER, "open/pick git"), ("ctrl-s", "pick this"), ("esc", "back")])),
+            Paragraph::new(t.hints(&[("→/←", "in/up"), (glyphs::ENTER, "open/pick git"), ("ctrl-s", "open this folder"), ("esc", "back")])),
             footer,
         );
     }

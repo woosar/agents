@@ -1,6 +1,9 @@
 //! Drives the real `agents` binary in a pseudo-terminal, the way a user's
 //! terminal would.
 
+// Each test binary uses its own part of this.
+#![allow(dead_code)]
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -93,6 +96,12 @@ impl Tui {
         self.parser.screen().contents()
     }
 
+    /// The row and column where `text` is on screen.
+    pub fn position(&self, text: &str) -> (usize, usize) {
+        let found = self.parser.screen().rows(0, 110).enumerate().find_map(|(row, line)| Some((row, line[..line.find(text)?].chars().count())));
+        found.unwrap_or_else(|| panic!("{text:?} is not on screen:\n{}", self.screen()))
+    }
+
     pub fn wait_for(&mut self, text: &str, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         loop {
@@ -101,6 +110,34 @@ impl Tui {
                 return;
             }
             assert!(Instant::now() < deadline, "never showed {text:?}:\n{}", self.screen());
+        }
+    }
+
+    /// Keeps the TUI running until `done` holds.
+    pub fn wait_until(&mut self, done: impl Fn() -> bool, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while !done() {
+            self.pump();
+            assert!(Instant::now() < deadline, "never happened:\n{}", self.screen());
+        }
+    }
+
+    pub fn wait_until_gone(&mut self, text: &str, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.pump();
+            if !self.screen().contains(text) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "still shows {text:?}:\n{}", self.screen());
+        }
+    }
+
+    /// Gives a freshly opened shell time to load its profile and draw its prompt.
+    pub fn wait_for_prompt(&mut self) {
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            self.pump();
         }
     }
 

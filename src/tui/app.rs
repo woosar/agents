@@ -9,20 +9,22 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{Event, KeyEventKind};
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 
 use super::dialogs::SwitchEntry;
-use super::sidebar::{StatusBadge, TreeRow};
+use super::sidebar::{StatusBadge, TreeRow, UsageView};
 use super::{AppEvent, EventSender, Mode, PrefixKey};
 use crate::agents::AgentId;
 use crate::fleet::{Agent, LaunchContext};
 use crate::git::{Repo, Worktree, is_within, same_path};
 use crate::ipc::{AgentMessage, HookEvent};
 use crate::notify::Notifier;
+use crate::shells::{PaneId, Placement, ShellCommand, ShellId};
 use crate::status::{HookSignal, StatusChange};
 use crate::store::{Config, Paths, State};
 use crate::style::Theme;
 use crate::terminal::PaneSize;
+use crate::usage::UsageMeter;
 
 /// How often the loop wakes up without events (heuristics, spinner, flashes).
 const TICK: Duration = Duration::from_millis(200);
@@ -32,6 +34,8 @@ const REFRESH_EVERY: Duration = Duration::from_secs(30);
 const SAVE_DELAY: Duration = Duration::from_secs(3);
 /// Width of the sidebar, border included.
 const SIDEBAR_WIDTH: u16 = 32;
+/// The usage is only shown if it leaves the tree this many rows, border included.
+const MIN_TREE_HEIGHT: u16 = 10;
 
 /// Whether the terminal window has keyboard focus, from focus reporting.
 /// `Unknown` until the terminal sends its first focus event: some never do.
@@ -52,11 +56,13 @@ pub struct Startup {
     theme: Theme,
     /// Where relative paths typed into the folder picker start from.
     base_dir: PathBuf,
+    /// What new terminals run.
+    shell: ShellCommand,
 }
 
 impl Startup {
-    pub fn new(paths: Paths, config: Config, state: State, theme: Theme, base_dir: PathBuf) -> Self {
-        Startup { paths, config, state, theme, base_dir }
+    pub fn new(paths: Paths, config: Config, state: State, theme: Theme, base_dir: PathBuf, shell: ShellCommand) -> Self {
+        Startup { paths, config, state, theme, base_dir, shell }
     }
 }
 
@@ -101,7 +107,10 @@ struct Flash {
 #[derive(Debug, Clone, Copy, Default)]
 struct AppLayout {
     sidebar: Option<Rect>,
+    /// Below the sidebar's tree, once usage is known.
+    usage: Option<Rect>,
     header: Rect,
+    /// Shared by the active agent and its terminals.
     pane: Rect,
     footer: Rect,
 }
@@ -113,10 +122,15 @@ pub struct App<N: Notifier> {
     state: State,
     theme: Theme,
     base_dir: PathBuf,
+    shell: ShellCommand,
+    next_shell: ShellId,
+    /// Where the last terminal went, offered for the next one.
+    placement: Placement,
     prefix: PrefixKey,
     launch: LaunchContext,
     events: EventSender,
     notifier: N,
+    usage: UsageMeter,
     repos: Vec<Repo>,
     agents: Vec<Agent>,
     next_id: AgentId,
@@ -127,6 +141,7 @@ pub struct App<N: Notifier> {
     mode: Mode,
     focus: WindowFocus,
     sidebar: SidebarVisibility,
+    /// The size of an agent without terminals.
     pane: PaneSize,
     layout: AppLayout,
     flash: Option<Flash>,
@@ -140,17 +155,22 @@ pub struct App<N: Notifier> {
 impl<N: Notifier> App<N> {
     pub fn new(startup: Startup, launch: LaunchContext, events: EventSender, notifier: N) -> Self {
         let now = Instant::now();
-        let Startup { paths, config, state, theme, base_dir } = startup;
+        let Startup { paths, config, state, theme, base_dir, shell } = startup;
+        let usage = UsageMeter::restored(state.usage());
         let mut app = App {
             paths,
             config,
             state,
             theme,
             base_dir,
+            shell,
+            next_shell: ShellId::default(),
+            placement: Placement::default(),
             prefix: PrefixKey::default(),
             launch,
             events,
             notifier,
+            usage,
             repos: Vec::new(),
             agents: Vec::new(),
             next_id: AgentId::default(),
@@ -245,8 +265,18 @@ impl<N: Notifier> App<N> {
                 let change = self.agent_mut(id).and_then(|a| a.on_exit(generation, code, now));
                 self.on_change(id, change);
             }
+            AppEvent::ShellOutput(id, shell, bytes) => {
+                if let Some(shell) = self.agent_mut(id).and_then(|a| a.shells_mut().shell_mut(shell)) {
+                    shell.on_output(&bytes);
+                }
+            }
+            AppEvent::ShellExited(id, shell, code) => self.on_shell_exit(id, shell, code),
             AppEvent::Agent(id, AgentMessage::Hook(hook)) => self.on_hook(id, &hook, now),
             AppEvent::Agent(id, AgentMessage::Handoff(request)) => self.hand_off(id, &request, now),
+            AppEvent::Agent(id, AgentMessage::Usage(report)) => {
+                self.usage.record(id, report);
+                self.persisted = Persisted::Pending;
+            }
         }
     }
 
@@ -323,15 +353,20 @@ impl<N: Notifier> App<N> {
         } else {
             (None, body)
         };
+        let usage_height = UsageView::new(&self.usage, &self.theme).height();
+        let (sidebar, usage) = match sidebar {
+            Some(s) if usage_height > 0 && s.height >= usage_height + MIN_TREE_HEIGHT => {
+                let tree = Rect { height: s.height - usage_height, ..s };
+                (Some(tree), Some(Rect { y: tree.bottom(), height: usage_height, ..s }))
+            }
+            Some(_) | None => (sidebar, None),
+        };
         let header = Rect { height: right.height.min(1), ..right };
         let pane = Rect { y: right.y + header.height, height: right.height.saturating_sub(header.height), ..right };
-        self.layout = AppLayout { sidebar, header, pane, footer };
-        let size = PaneSize::new(pane.height, pane.width);
-        if size != self.pane {
-            self.pane = size;
-            for agent in &mut self.agents {
-                agent.resize(size);
-            }
+        self.layout = AppLayout { sidebar, usage, header, pane, footer };
+        self.pane = PaneSize::new(pane.height, pane.width);
+        for agent in &mut self.agents {
+            agent.fit(pane);
         }
     }
 
@@ -349,6 +384,20 @@ impl<N: Notifier> App<N> {
         self.active.and_then(|id| self.agent(id))
     }
 
+    /// Where the active agent's focused pane is drawn.
+    fn focused_area(&self) -> Option<Rect> {
+        let shells = self.active_agent()?.shells();
+        shells.arrange(self.layout.pane).pane(shells.focus()).map(|p| p.body())
+    }
+
+    /// The visible pane of the active agent at a screen position.
+    fn pane_at(&self, at: Position) -> Option<PaneId> {
+        let shells = self.active_agent()?.shells();
+        let arrangement = shells.arrange(self.layout.pane);
+        let covers = |area: Rect| area.contains(at);
+        arrangement.visible(shells.focus()).find(|p| covers(p.body()) || p.title().is_some_and(covers)).map(|p| p.id())
+    }
+
     fn allocate_id(&mut self) -> AgentId {
         self.next_id = self.next_id.next();
         self.next_id
@@ -364,12 +413,13 @@ impl<N: Notifier> App<N> {
 
     /// The listed repo and worktree a directory lies in.
     fn locate(&self, dir: &Path) -> Option<(&Repo, &Worktree)> {
-        self.repos.iter().find_map(|r| r.worktree_containing(dir).map(|w| (r, w)))
+        Repo::locate(&self.repos, dir)
     }
 
-    /// `api / retry` for a directory, or the path when it isn't in a listed repo.
+    /// `api / retry` for a directory, `notes` in a plain folder, or the path when it isn't in a listed repo.
     fn place_label(&self, dir: &Path) -> String {
         match self.locate(dir) {
+            Some((repo, wt)) if wt.is_folder() => repo.name().to_string(),
             Some((repo, wt)) if wt.is_main() => format!("{} / {}", repo.name(), wt.branch().unwrap_or("main")),
             Some((repo, wt)) => format!("{} / {}", repo.name(), wt.folder_name()),
             None => dir.display().to_string(),
@@ -433,8 +483,29 @@ impl<N: Notifier> App<N> {
         self.agents.iter().filter(|a| is_within(a.cwd(), dir)).count()
     }
 
-    fn running_agents_in(&self, dir: &Path) -> usize {
-        self.agents.iter().filter(|a| a.is_running() && is_within(a.cwd(), dir)).count()
+    /// Running agents that share `dir`'s worktree or folder.
+    fn running_agents_with(&self, dir: &Path) -> usize {
+        self.agents.iter().filter(|a| a.is_running() && self.shares_worktree(a.cwd(), dir)).count()
+    }
+
+    /// Whether two directories belong to the same worktree or plain folder. A repo
+    /// inside a listed folder is not part of that folder.
+    fn shares_worktree(&self, a: &Path, b: &Path) -> bool {
+        match (self.locate(a), self.locate(b)) {
+            (Some((_, a)), Some((_, b))) => same_path(a.path(), b.path()),
+            (None, None) => same_path(a, b),
+            (Some(_), None) | (None, Some(_)) => false,
+        }
+    }
+
+    /// The agents listed under a repo or plain folder.
+    fn agents_of_repo(&self, root: &Path) -> Vec<&Agent> {
+        self.agents.iter().filter(|a| self.locate(a.cwd()).is_some_and(|(r, _)| same_path(r.root(), root))).collect()
+    }
+
+    /// Agents in `dir` whose process or terminals still run there.
+    fn busy_agents_in(&self, dir: &Path) -> usize {
+        self.agents.iter().filter(|a| a.is_busy() && is_within(a.cwd(), dir)).count()
     }
 
     // ---- state ------------------------------------------------------------
@@ -457,6 +528,7 @@ impl<N: Notifier> App<N> {
 
     fn save_state(&mut self) {
         self.state.set_agents(self.agents.iter().map(Agent::saved).collect());
+        self.state.set_usage(self.usage.saved());
         if let Err(e) = self.state.save(&self.paths.state_file()) {
             tracing::error!("saving state: {e:#}");
         }

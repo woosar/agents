@@ -11,14 +11,16 @@ use ratatui::{DefaultTerminal, Frame};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 use super::{App, FlashTone};
+use crate::fleet::Agent;
 use crate::notify::Notifier;
+use crate::shells::{Arrangement, PaneArea, PaneId, PaneView};
 use crate::style::glyphs;
 use crate::terminal::TerminalView;
 use crate::tui::Mode;
-use crate::tui::sidebar::{SidebarFocus, SidebarView, StatusBadge};
+use crate::tui::sidebar::{SidebarFocus, SidebarView, StatusBadge, UsageView};
 
 impl<N: Notifier> App<N> {
     /// Draws one frame, with the cursor hidden until the frame is complete.
@@ -31,7 +33,7 @@ impl<N: Notifier> App<N> {
         let mut cursor = None;
         terminal.draw(|f| {
             self.draw(f);
-            cursor = self.agent_cursor();
+            cursor = self.pane_cursor();
         })?;
         let out = terminal.backend_mut();
         if let Some(at) = cursor {
@@ -42,14 +44,15 @@ impl<N: Notifier> App<N> {
         Ok(())
     }
 
-    /// Where the active agent's own cursor is on screen, while keys go to it.
-    fn agent_cursor(&self) -> Option<Position> {
-        let agent = self.active_agent().filter(|a| a.is_running() && matches!(self.mode, Mode::Normal))?;
-        let screen = agent.screen();
+    /// Where the focused program's own cursor is on screen, while keys go to it.
+    fn pane_cursor(&self) -> Option<Position> {
+        let takes_keys = |a: &&Agent| a.is_running() || a.shells().focused().is_some();
+        let agent = self.active_agent().filter(takes_keys).filter(|_| matches!(self.mode, Mode::Normal))?;
+        let screen = agent.focused_screen();
         if screen.scrollback() > 0 || screen.screen().hide_cursor() {
             return None;
         }
-        let area = self.layout.pane;
+        let area = self.focused_area()?;
         let (row, col) = screen.screen().cursor_position();
         Some(Position::new(area.x + col, area.y + row)).filter(|&at| area.contains(at))
     }
@@ -68,8 +71,11 @@ impl<N: Notifier> App<N> {
                 .clock(now, self.started)
                 .draw(f, area);
         }
+        if let Some(area) = self.layout.usage {
+            UsageView::new(&self.usage, t).draw(f, area, &chrono::Local::now());
+        }
         self.draw_header(f, now);
-        self.draw_pane(f);
+        self.draw_panes(f);
         self.draw_footer(f);
         if let Mode::Dialog(dialog) = &mut self.mode {
             dialog.draw(f, &self.theme);
@@ -95,21 +101,62 @@ impl<N: Notifier> App<N> {
         f.render_widget(Paragraph::new(line).style(Style::new().bg(t.bg_raised())), area);
     }
 
-    fn draw_pane(&self, f: &mut Frame) {
-        let t = &self.theme;
-        let area = self.layout.pane;
+    /// The active agent and the terminals next to it.
+    fn draw_panes(&self, f: &mut Frame) {
         let Some(agent) = self.active_agent() else {
-            self.draw_welcome(f, area);
+            return self.draw_welcome(f, self.layout.pane);
+        };
+        let arrangement = agent.shells().arrange(self.layout.pane);
+        for pane in arrangement.visible(agent.shells().focus()) {
+            self.draw_pane_title(f, agent, &arrangement, pane);
+            self.draw_pane(f, agent, pane);
+        }
+    }
+
+    /// The row above a pane: its name when split, a tab per pane when layered.
+    /// Also draws the line to the pane on its left.
+    fn draw_pane_title(&self, f: &mut Frame, agent: &Agent, arrangement: &Arrangement, pane: &PaneArea) {
+        let Some(title) = pane.title() else {
             return;
         };
-        let copy = match &self.mode {
-            Mode::Copy(copy) => Some(*copy),
-            Mode::Normal | Mode::Prefix | Mode::Browse | Mode::Dialog(_) => None,
+        let t = &self.theme;
+        let named = match arrangement.view() {
+            PaneView::Layered => arrangement.panes(),
+            PaneView::Split => std::slice::from_ref(pane),
         };
-        let view = TerminalView::new(agent.screen(), t.fg(), t.bg()).with_selection(copy.and_then(|c| c.selection()), t.sel());
+        let tabs: Vec<Span> = named
+            .iter()
+            .map(|p| {
+                let focused = p.id() == agent.shells().focus();
+                let style = if focused { Style::new().bg(t.accent()).fg(t.bg()).add_modifier(Modifier::BOLD) } else { t.dimmed() };
+                Span::styled(format!(" {} ", pane_name(agent, arrangement, p.id())), style)
+            })
+            .collect();
+        f.render_widget(Paragraph::new(Line::from(tabs)).style(Style::new().bg(t.bg_raised())), title);
+        if title.x > self.layout.pane.x {
+            let line = Rect { x: title.x - 1, width: 1, height: title.height + pane.body().height, ..title };
+            f.render_widget(Block::new().borders(Borders::LEFT).border_style(t.s(t.border())), line);
+        }
+    }
+
+    fn draw_pane(&self, f: &mut Frame, agent: &Agent, pane: &PaneArea) {
+        let t = &self.theme;
+        let area = pane.body();
+        let focused = pane.id() == agent.shells().focus();
+        let screen = match pane.id() {
+            PaneId::Agent => agent.screen(),
+            PaneId::Shell(id) => match agent.shells().iter().find(|s| s.id() == id) {
+                Some(shell) => shell.screen(),
+                None => return,
+            },
+        };
+        let copy = match &self.mode {
+            Mode::Copy(copy) if focused => Some(*copy),
+            Mode::Copy(_) | Mode::Normal | Mode::Prefix | Mode::Browse | Mode::Dialog(_) => None,
+        };
+        let view = TerminalView::new(screen, t.fg(), t.bg()).with_selection(copy.and_then(|c| c.selection()), t.sel());
         f.render_widget(view, area);
 
-        let screen = agent.screen();
         if let Some(copy) = copy {
             let (row, col) = copy.cursor();
             let at = Position::new(area.x + col, area.y + row);
@@ -126,8 +173,10 @@ impl<N: Notifier> App<N> {
             }
         }
 
-        if !agent.is_running() {
-            let text = if agent.has_started() {
+        if pane.id() == PaneId::Agent && !agent.is_running() {
+            let text = if !focused {
+                " not running ".to_string()
+            } else if agent.has_started() {
                 format!(" {} — {} resume · {} x remove ", agent.status().label(), glyphs::ENTER, self.prefix)
             } else {
                 format!(" saved from last run — {} resume · {} x remove ", glyphs::ENTER, self.prefix)
@@ -145,7 +194,7 @@ impl<N: Notifier> App<N> {
             Line::raw(""),
             Line::from(Span::styled("  agents", t.bold(t.accent()))),
             Line::raw(""),
-            Line::from(vec![Span::styled("  ", t.text()), t.key(p.clone()), Span::styled(" then ", t.text()), t.key("o"), Span::styled("  open a repo or worktree folder", t.text())]),
+            Line::from(vec![Span::styled("  ", t.text()), t.key(p.clone()), Span::styled(" then ", t.text()), t.key("o"), Span::styled("  open a folder, repo or worktree", t.text())]),
             Line::from(vec![Span::styled("  ", t.text()), t.key(p.clone()), Span::styled(" then ", t.text()), t.key("n"), Span::styled("  start Claude Code or Copilot in it", t.text())]),
             Line::from(vec![Span::styled("  ", t.text()), t.key(p.clone()), Span::styled(" then ", t.text()), t.key("w"), Span::styled("  create a worktree for parallel work", t.text())]),
             Line::from(vec![Span::styled("  ", t.text()), t.key(p), Span::styled(" then ", t.text()), t.key("?"), Span::styled("  all keys", t.text())]),
@@ -160,10 +209,10 @@ impl<N: Notifier> App<N> {
         let area = self.layout.footer;
         let p = self.prefix.to_string();
         let (chip, hints): (&str, Vec<(&str, &str)>) = match &self.mode {
-            Mode::Normal => ("", vec![(p.as_str(), "commands"), ("then ?", "help")]),
+            Mode::Normal => ("", vec![(p.as_str(), "commands"), ("then t", "terminal"), ("then ?", "help")]),
             Mode::Prefix => (
                 "PREFIX",
-                vec![("j/k", "switch"), ("1-9", "jump"), ("a", "waiting"), ("n", "agent"), ("R", "resume"), ("w", "worktree"), ("o", "open"), ("s", "browse"), ("[", "copy"), ("x", "stop"), ("?", "help")],
+                vec![("j/k", "switch"), ("1-9", "jump"), ("a", "waiting"), ("t", "terminal"), ("0", "pane"), ("n", "agent"), ("R", "resume"), ("w", "worktree"), ("o", "open"), ("s", "browse"), ("[", "copy"), ("x", "stop"), ("?", "help")],
             ),
             Mode::Browse => ("BROWSE", vec![("j/k", "move"), (glyphs::ENTER, "open/start"), ("n", "agent"), ("R", "resume"), ("w", "worktree"), ("r", "rename"), ("x", "remove"), ("esc", "back")]),
             Mode::Copy(_) => ("COPY", vec![("j/k", "move"), ("PgUp/PgDn", "scroll"), ("v", "select"), ("y", "copy"), ("esc", "back")]),
@@ -185,4 +234,12 @@ impl<N: Notifier> App<N> {
         }
         f.render_widget(Paragraph::new(Line::from(spans)).style(Style::new().bg(t.bg())), area);
     }
+}
+
+/// `claude` for the agent, `2 zsh` for its second terminal on screen.
+fn pane_name(agent: &Agent, arrangement: &Arrangement, pane: PaneId) -> String {
+    // The agent is pane 0, so a terminal's index is its number.
+    let number = arrangement.panes().iter().position(|p| p.id() == pane).unwrap_or(0);
+    let shell = agent.shells().iter().find(|s| PaneId::Shell(s.id()) == pane);
+    shell.map_or_else(|| agent.name().to_string(), |s| format!("{number} {}", s.label()))
 }

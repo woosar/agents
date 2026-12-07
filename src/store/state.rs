@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{AgentKind, SessionId};
 use crate::git::same_path;
+use crate::usage::UsageReport;
 
 /// How many recently used directories the picker remembers.
 const RECENT_LIMIT: usize = 30;
@@ -19,6 +20,7 @@ pub struct State {
     recent_dirs: Vec<PathBuf>,
     agents: Vec<SavedAgent>,
     created_worktrees: Vec<PathBuf>,
+    usage: UsageReport,
 }
 
 impl State {
@@ -79,6 +81,15 @@ impl State {
 
     pub fn set_agents(&mut self, agents: Vec<SavedAgent>) {
         self.agents = agents;
+    }
+
+    /// The account's usage as last reported.
+    pub fn usage(&self) -> UsageReport {
+        self.usage
+    }
+
+    pub fn set_usage(&mut self, usage: UsageReport) {
+        self.usage = usage;
     }
 
     pub fn is_created_worktree(&self, path: &Path) -> bool {

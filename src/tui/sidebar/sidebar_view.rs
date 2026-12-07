@@ -105,7 +105,7 @@ impl<'a> SidebarView<'a> {
             .collect();
         if lines.is_empty() {
             let empty = vec![
-                Line::from(Span::styled("no repos yet", t.dimmed())),
+                Line::from(Span::styled("nothing open yet", t.dimmed())),
                 Line::raw(""),
                 Line::from(Span::styled("prefix O: open a folder", t.dimmed())),
             ];

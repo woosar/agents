@@ -29,7 +29,7 @@ impl PtySession {
         on_exit: impl FnOnce(Option<u32>) + Send + 'static,
     ) -> Result<Self> {
         let pair = native_pty_system().openpty(size.into()).context("opening a pseudo-terminal")?;
-        let mut child = pair.slave.spawn_command(command).context("starting the agent")?;
+        let mut child = pair.slave.spawn_command(command).context("starting the program")?;
         // The slave handle must not stay open here, or reads never see the end.
         drop(pair.slave);
         let killer = child.clone_killer();
@@ -64,7 +64,7 @@ impl PtySession {
 
     pub fn kill(&mut self) {
         if let Err(e) = self.killer.kill() {
-            tracing::debug!("killing agent process: {e}");
+            tracing::debug!("killing a hosted process: {e}");
         }
     }
 }

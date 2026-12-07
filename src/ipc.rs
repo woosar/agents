@@ -1,5 +1,5 @@
-//! The loopback channel from processes inside an agent's tree (hooks, `agents
-//! handoff`) to the running TUI. Both ends are this binary, so the wire shapes
+//! The loopback channel from processes inside an agent's tree (hooks, status
+//! lines, `agents handoff`) to the running TUI. Both ends are this binary, so the wire shapes
 //! are internal and may change freely.
 
 mod agent_message;

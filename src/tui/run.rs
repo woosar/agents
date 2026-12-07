@@ -11,7 +11,8 @@ use super::{App, AppCommand, AppEvent, EventSender, Startup};
 use crate::fleet::{LaunchContext, SessionStore};
 use crate::notify::DesktopNotifier;
 use crate::ipc::IpcServer;
-use crate::status::HookFiles;
+use crate::shells::ShellCommand;
+use crate::status::{HookFiles, StatusLine};
 use crate::store::{Config, Paths, State};
 use crate::style::{ColorDepth, Palette, Theme};
 
@@ -27,13 +28,14 @@ pub fn run(path: Option<&Path>) -> Result<()> {
     let ipc_events = events.clone();
     let server = IpcServer::start(move |message| ipc_events.send(AppEvent::Agent(message.agent(), message.into_message())))?;
     let exe = std::env::current_exe().context("locating the agents executable")?;
-    let hooks = HookFiles::write(&paths.hooks_dir(), &exe)?;
+    let hooks = HookFiles::write(&paths.hooks_dir(), &exe, StatusLine::from_environment())?;
     let launch = LaunchContext::new(config.clone(), hooks, server.endpoint().clone(), SessionStore::from_environment(), exe);
 
     let palette = state.theme().and_then(Palette::by_id).unwrap_or(&Palette::DEFAULT);
     let theme = Theme::new(palette, ColorDepth::detect());
     let base_dir = std::env::current_dir().unwrap_or_default();
-    let mut app = App::new(Startup::new(paths, config, state, theme, base_dir.clone()), launch, events.clone(), DesktopNotifier);
+    let shell = ShellCommand::detect(config.terminal());
+    let mut app = App::new(Startup::new(paths, config, state, theme, base_dir.clone(), shell), launch, events.clone(), DesktopNotifier);
     if let Some(path) = path {
         let dir = crate::git::resolve(&base_dir, path);
         app.run_command(AppCommand::AddRepo(dir));

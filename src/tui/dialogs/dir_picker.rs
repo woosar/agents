@@ -27,7 +27,7 @@ enum View {
 
 /// Picks a folder to add: recent folders filtered as you type, a typed path, or
 /// browsing from the drives (ctrl-b). Any folder inside a repository or one of
-/// its worktrees adds the whole repo.
+/// its worktrees adds the whole repo; any other folder is added as it is.
 #[derive(Debug, Clone, Default)]
 pub struct DirPicker {
     view: View,
@@ -174,7 +174,7 @@ impl DirPicker {
         }
         lines.push(match &self.error {
             Some(e) => Line::from(Span::styled(e.clone(), t.s(t.err()))),
-            None => Line::from(Span::styled("a worktree adds its main repo; a repo adds all its worktrees", t.dimmed())),
+            None => Line::from(Span::styled("any folder works; inside a git repo it adds the repo with its worktrees", t.dimmed())),
         });
         lines.push(t.hints(&[("↑/↓", "pick"), ("tab", "complete"), (glyphs::ENTER, "open"), ("ctrl-b", "browse drives")]));
         f.render_widget(Paragraph::new(lines), inner);

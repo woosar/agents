@@ -38,12 +38,14 @@ mod tests {
     use super::*;
     use crate::agents::AgentKind;
     use crate::ipc::{HandoffRequest, HookEvent};
+    use crate::usage::{UsageReport, UsageWindow};
 
     #[test]
-    fn both_messages_round_trip() {
+    fn all_messages_round_trip() {
         let hook = AgentMessage::Hook(HookEvent::new(AgentKind::Claude, "Stop".into(), json!({"session_id": "abc"})));
         let handoff = AgentMessage::Handoff(HandoffRequest::new("goal: x".into(), Some("next".into())));
-        for message in [hook, handoff] {
+        let usage = AgentMessage::Usage(UsageReport::new(Some(UsageWindow::default()), None));
+        for message in [hook, handoff, usage] {
             let wire = IpcMessage::new("tok".into(), AgentId::new(3), message);
             let back: IpcMessage = serde_json::from_slice(&serde_json::to_vec(&wire).unwrap()).unwrap();
             assert_eq!(back, wire);

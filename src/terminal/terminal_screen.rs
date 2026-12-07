@@ -1,11 +1,14 @@
-use super::PaneSize;
+use ratatui::crossterm::event::KeyEvent;
 
-/// Lines of scrollback kept per agent.
+use super::{CursorKeys, PaneSize, PasteMode, encode_key, encode_paste};
+
+/// Lines of scrollback kept per terminal.
 const SCROLLBACK: usize = 10_000;
 
-/// An emulated terminal screen fed with an agent's output.
+/// An emulated terminal screen fed with a program's output.
 pub struct TerminalScreen {
     parser: vt100::Parser<Responder>,
+    size: PaneSize,
 }
 
 impl std::fmt::Debug for TerminalScreen {
@@ -16,7 +19,7 @@ impl std::fmt::Debug for TerminalScreen {
 
 impl TerminalScreen {
     pub fn new(size: PaneSize) -> Self {
-        TerminalScreen { parser: vt100::Parser::new_with_callbacks(size.rows(), size.cols(), SCROLLBACK, Responder::default()) }
+        TerminalScreen { parser: vt100::Parser::new_with_callbacks(size.rows(), size.cols(), SCROLLBACK, Responder::default()), size }
     }
 
     /// Feeds output into the screen. Returns what the program asked the terminal to
@@ -29,6 +32,24 @@ impl TerminalScreen {
 
     pub fn resize(&mut self, size: PaneSize) {
         self.parser.set_size(size.rows(), size.cols());
+        self.size = size;
+    }
+
+    pub fn size(&self) -> PaneSize {
+        self.size
+    }
+
+    /// The bytes for a key press in the form the program asked for, or `None`
+    /// for keys a terminal can't express.
+    pub fn encode_key(&self, key: &KeyEvent) -> Option<Vec<u8>> {
+        let cursor = if self.screen().application_cursor() { CursorKeys::Application } else { CursorKeys::Normal };
+        encode_key(key, cursor)
+    }
+
+    /// Pasted text in the form the program asked for.
+    pub fn encode_paste(&self, text: &str) -> Vec<u8> {
+        let mode = if self.screen().bracketed_paste() { PasteMode::Bracketed } else { PasteMode::Plain };
+        encode_paste(text, mode)
     }
 
     pub fn screen(&self) -> &vt100::Screen {

@@ -4,14 +4,16 @@ use crate::agents::AgentId;
 use crate::fleet::Agent;
 use crate::git::{Repo, same_path};
 
-/// One line of the sidebar tree: repo → worktrees → agents. Rows name what they
+/// One line of the sidebar tree: repo → worktrees → agents, or folder → agents
+/// outside git. Rows name what they
 /// show by identity (paths, ids), so a cursor survives refreshes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TreeRow {
+    /// A repo or a plain folder.
     Repo(PathBuf),
     Worktree { repo: PathBuf, path: PathBuf },
     Agent(AgentId),
-    /// Heading for agents whose folder belongs to no listed repo.
+    /// Heading for agents whose directory is in no listed repo or folder.
     Elsewhere,
 }
 
@@ -24,11 +26,14 @@ impl TreeRow {
         for repo in repos {
             rows.push(TreeRow::Repo(repo.root().to_path_buf()));
             for wt in repo.worktrees() {
-                rows.push(TreeRow::Worktree { repo: repo.root().to_path_buf(), path: wt.path().to_path_buf() });
+                // A plain folder is its own only worktree: one row is enough.
+                if !wt.is_folder() {
+                    rows.push(TreeRow::Worktree { repo: repo.root().to_path_buf(), path: wt.path().to_path_buf() });
+                }
                 let here: Vec<AgentId> = agents
                     .iter()
                     .filter(|a| !placed.contains(&a.id()))
-                    .filter(|a| repo.worktree_containing(a.cwd()).is_some_and(|w| same_path(w.path(), wt.path())))
+                    .filter(|a| Repo::locate(repos, a.cwd()).is_some_and(|(_, w)| same_path(w.path(), wt.path())))
                     .map(Agent::id)
                     .collect();
                 placed.extend(&here);

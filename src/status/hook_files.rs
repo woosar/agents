@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 
+use super::StatusLine;
 use crate::agents::AgentKind;
 
 /// Claude Code hook events the TUI listens to.
@@ -31,13 +32,14 @@ pub struct HookFiles {
 }
 
 impl HookFiles {
-    /// Writes the files into `dir`; every hook runs `exe hook <kind> <event>`.
-    pub fn write(dir: &Path, exe: &Path) -> Result<Self> {
+    /// Writes the files into `dir`; every hook runs `exe hook <kind> <event>`,
+    /// the status line `exe statusline`.
+    pub fn write(dir: &Path, exe: &Path, status_line: StatusLine) -> Result<Self> {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let exe = exe.to_string_lossy().replace('\\', "/");
 
         let claude_settings = dir.join("claude-settings.json");
-        write_json(&claude_settings, &claude_settings_json(&exe))?;
+        write_json(&claude_settings, &claude_settings_json(&exe, status_line))?;
 
         let copilot_plugin = dir.join("copilot-plugin");
         std::fs::create_dir_all(&copilot_plugin)?;
@@ -68,7 +70,7 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
     std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
 }
 
-fn claude_settings_json(exe: &str) -> Value {
+fn claude_settings_json(exe: &str, status_line: StatusLine) -> Value {
     let hooks: Map<String, Value> = CLAUDE_EVENTS
         .iter()
         .map(|event| {
@@ -80,7 +82,20 @@ fn claude_settings_json(exe: &str) -> Value {
             (event.to_string(), json!([{ "hooks": [handler] }]))
         })
         .collect();
-    json!({ "hooks": hooks })
+    match status_line {
+        StatusLine::Report => json!({ "hooks": hooks, "statusLine": { "type": "command", "command": status_line_command(exe) } }),
+        StatusLine::UsersOwn => json!({ "hooks": hooks }),
+    }
+}
+
+/// Quoted only when needed: without Git Bash, Claude Code runs the status line in
+/// PowerShell, where a quoted path alone is a string and not a command.
+fn status_line_command(exe: &str) -> String {
+    if exe.contains(|c: char| !c.is_ascii_alphanumeric() && !"/:._-".contains(c)) {
+        format!("\"{exe}\" statusline")
+    } else {
+        format!("{exe} statusline")
+    }
 }
 
 fn copilot_hooks_json(exe: &str) -> Value {
@@ -105,11 +120,19 @@ mod tests {
 
     #[test]
     fn claude_settings_register_every_event_with_our_command() {
-        let v = claude_settings_json("C:/x/agents.exe");
+        let v = claude_settings_json("C:/x/agents.exe", StatusLine::Report);
         for event in CLAUDE_EVENTS {
             let cmd = v["hooks"][event][0]["hooks"][0]["command"].as_str().unwrap();
             assert_eq!(cmd, format!("\"C:/x/agents.exe\" hook claude {event}"));
         }
+    }
+
+    #[test]
+    fn the_status_line_is_ours_unless_the_user_has_one() {
+        let command = |exe, line| claude_settings_json(exe, line)["statusLine"]["command"].as_str().map(str::to_string);
+        assert_eq!(command("C:/x/agents.exe", StatusLine::Report).unwrap(), "C:/x/agents.exe statusline");
+        assert_eq!(command("C:/my x/agents.exe", StatusLine::Report).unwrap(), "\"C:/my x/agents.exe\" statusline");
+        assert_eq!(command("C:/x/agents.exe", StatusLine::UsersOwn), None);
     }
 
     #[test]

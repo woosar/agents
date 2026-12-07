@@ -3,12 +3,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use ratatui::crossterm::event::KeyEvent;
+use ratatui::layout::Rect;
 
 use super::{Conversation, Generation, LaunchContext, NewAgent, ProcessEvents, SessionPlan};
 use crate::agents::{AgentId, AgentKind, SessionId};
+use crate::shells::{PaneId, Shell, ShellDeck};
 use crate::status::{AgentStatus, HookSignal, StatusChange, StatusSource, StatusTracker};
 use crate::store::SavedAgent;
-use crate::terminal::{CursorKeys, PaneSize, PasteMode, PtySession, TerminalScreen, encode_key, encode_paste};
+use crate::terminal::{PaneSize, PasteMode, PtySession, TerminalScreen, encode_paste};
 
 /// How long an agent must have been idle before a queued prompt is typed in, so
 /// its input box is settled after start-up or the end of a turn.
@@ -20,7 +22,8 @@ const PLAIN_PASTE_AFTER: Duration = Duration::from_secs(10);
 /// the whole paste before it is submitted.
 const SUBMIT_DELAY: Duration = Duration::from_millis(300);
 
-/// One hosted agent: its identity, its terminal and its process.
+/// One hosted agent: its identity, its terminal, its process and the terminals
+/// the user opened next to it.
 #[derive(Debug)]
 pub struct Agent {
     id: AgentId,
@@ -33,6 +36,7 @@ pub struct Agent {
     generation: Generation,
     process: AgentProcess,
     prompt: Option<PendingPrompt>,
+    shells: ShellDeck,
 }
 
 /// A prompt the TUI types into the agent by itself (a handoff), in two steps.
@@ -67,6 +71,7 @@ impl Agent {
             generation: Generation::default(),
             process: AgentProcess::NotStarted,
             prompt: None,
+            shells: ShellDeck::default(),
         };
         let plan = match new.conversation() {
             Conversation::New => agent.fresh_plan(),
@@ -105,6 +110,7 @@ impl Agent {
             generation: Generation::default(),
             process: AgentProcess::NotStarted,
             prompt: None,
+            shells: ShellDeck::default(),
         }
     }
 
@@ -115,12 +121,13 @@ impl Agent {
     /// A Claude agent without an id was opened to pick a past conversation and
     /// never reported which, so it gets the list again. Copilot agents can lack
     /// an id for other reasons and start anew.
-    pub fn resume(&mut self, context: &LaunchContext, size: PaneSize, events: &impl ProcessEvents, now: Instant) -> Result<()> {
+    pub fn resume(&mut self, context: &LaunchContext, events: &impl ProcessEvents, now: Instant) -> Result<()> {
         let plan = match self.session.clone().filter(|id| context.has_conversation(self.kind, id)) {
             Some(id) => SessionPlan::Resume(id),
             None if self.kind == AgentKind::Claude && self.session.is_none() => SessionPlan::Pick,
             None => self.fresh_plan(),
         };
+        let size = self.screen.size();
         self.screen = TerminalScreen::new(size);
         self.start(&plan, context, size, events, now)
     }
@@ -195,8 +202,30 @@ impl Agent {
         &self.screen
     }
 
-    pub fn screen_mut(&mut self) -> &mut TerminalScreen {
-        &mut self.screen
+    /// The terminals open next to this agent.
+    pub fn shells(&self) -> &ShellDeck {
+        &self.shells
+    }
+
+    pub fn shells_mut(&mut self) -> &mut ShellDeck {
+        &mut self.shells
+    }
+
+    /// Whether its process or a terminal next to it still runs.
+    pub fn is_busy(&self) -> bool {
+        self.is_running() || !self.shells.is_empty()
+    }
+
+    /// The screen of the focused pane: the agent's own or a terminal's.
+    pub fn focused_screen(&self) -> &TerminalScreen {
+        self.shells.focused().map_or(&self.screen, Shell::screen)
+    }
+
+    pub fn focused_screen_mut(&mut self) -> &mut TerminalScreen {
+        match self.shells.focused_mut() {
+            Some(shell) => shell.screen_mut(),
+            None => &mut self.screen,
+        }
     }
 
     /// What to remember for restoring this agent next time.
@@ -289,8 +318,7 @@ impl Agent {
 
     /// Sends a key press; returns `false` for keys a terminal can't express.
     pub fn send_key(&mut self, key: &KeyEvent, now: Instant) -> bool {
-        let cursor = if self.screen.screen().application_cursor() { CursorKeys::Application } else { CursorKeys::Normal };
-        let Some(bytes) = encode_key(key, cursor) else {
+        let Some(bytes) = self.screen.encode_key(key) else {
             return false;
         };
         self.send(&bytes, now);
@@ -298,8 +326,8 @@ impl Agent {
     }
 
     pub fn send_paste(&mut self, text: &str, now: Instant) {
-        let mode = if self.screen.screen().bracketed_paste() { PasteMode::Bracketed } else { PasteMode::Plain };
-        self.send(&encode_paste(text, mode), now);
+        let bytes = self.screen.encode_paste(text);
+        self.send(&bytes, now);
     }
 
     fn send(&mut self, bytes: &[u8], now: Instant) {
@@ -316,7 +344,19 @@ impl Agent {
         }
     }
 
-    pub fn resize(&mut self, size: PaneSize) {
+    /// Sizes the agent and its terminals for sharing `area`.
+    pub fn fit(&mut self, area: Rect) {
+        let arrangement = self.shells.arrange(area);
+        if let Some(pane) = arrangement.pane(PaneId::Agent) {
+            self.resize(pane.size());
+        }
+        self.shells.fit(&arrangement);
+    }
+
+    fn resize(&mut self, size: PaneSize) {
+        if size == self.screen.size() {
+            return;
+        }
         self.screen.resize(size);
         if let AgentProcess::Running(session) = &self.process
             && let Err(e) = session.resize(size)
@@ -325,10 +365,11 @@ impl Agent {
         }
     }
 
-    /// Kills the process; the agent stays as exited.
+    /// Kills the process and closes its terminals; the agent stays as exited.
     pub fn stop(&mut self) {
         if let AgentProcess::Running(session) = &mut self.process {
             session.kill();
         }
+        self.shells.close_all();
     }
 }

@@ -9,6 +9,7 @@ use crate::agents::AgentKind;
 const TEMPLATE: &str = r#"# agents configuration. Delete a line to get the default back.
 
 # The key that starts a command. Examples: "ctrl-space", "ctrl-b", "ctrl-a".
+# macOS may use ctrl-space to switch input sources: turn that off or pick another key.
 prefix = "ctrl-space"
 
 # Untracked files copied into new worktrees when they exist in the source checkout.
@@ -25,6 +26,12 @@ command = "copilot"
 args = []
 # "inject" passes status hooks to each launch (--plugin-dir); "off" relies on output only.
 hooks = "inject"
+
+# The shell that prefix t opens next to an agent.
+[terminal]
+# Empty = your default shell (PowerShell on Windows). Examples: "cmd.exe", "powershell.exe", "bash", "zsh".
+command = ""
+args = []
 "#;
 
 /// The user's settings from `config.toml`.
@@ -35,6 +42,7 @@ pub struct Config {
     copy_files: Vec<String>,
     claude: AgentCommand,
     copilot: AgentCommand,
+    terminal: TerminalCommand,
 }
 
 impl Default for Config {
@@ -44,6 +52,7 @@ impl Default for Config {
             copy_files: vec![".env".into(), ".env.local".into()],
             claude: AgentCommand::new("claude"),
             copilot: AgentCommand::new("copilot"),
+            terminal: TerminalCommand::default(),
         }
     }
 }
@@ -64,6 +73,10 @@ impl Config {
 
     pub fn copy_files(&self) -> &[String] {
         &self.copy_files
+    }
+
+    pub fn terminal(&self) -> &TerminalCommand {
+        &self.terminal
     }
 
     pub fn command(&self, kind: AgentKind) -> &AgentCommand {
@@ -109,6 +122,25 @@ impl AgentCommand {
     }
 }
 
+/// Which shell to run in terminals next to an agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TerminalCommand {
+    command: String,
+    args: Vec<String>,
+}
+
+impl TerminalCommand {
+    /// The configured program, or `None` for the system's default shell.
+    pub fn command(&self) -> Option<&str> {
+        Some(self.command.trim()).filter(|c| !c.is_empty())
+    }
+
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+}
+
 /// Whether launches get status hooks passed on their command line.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -134,5 +166,6 @@ mod tests {
         assert_eq!(parsed.command(AgentKind::Copilot).hooks(), HookInjection::Off);
         assert_eq!(parsed.program(AgentKind::Copilot), "copilot");
         assert_eq!(parsed.prefix(), "ctrl-space");
+        assert_eq!(parsed.terminal().command(), None);
     }
 }

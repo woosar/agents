@@ -254,7 +254,7 @@ impl SwitcherDialog {
         let mut lines = vec![Line::from(input_line), Line::raw("")];
         let rows = self.filtered.rows();
         if self.entries.is_empty() {
-            lines.push(Line::from(Span::styled("no repos yet: prefix O opens a folder", t.dimmed())));
+            lines.push(Line::from(Span::styled("nothing open yet: prefix O opens a folder", t.dimmed())));
         } else if rows.is_empty() {
             lines.push(Line::from(Span::styled("nothing matches", t.dimmed())));
         }

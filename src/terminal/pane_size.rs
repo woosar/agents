@@ -1,6 +1,6 @@
 use std::num::NonZeroU16;
 
-/// The size of the area an agent's terminal is drawn into. Never zero: vt100 and
+/// The size of the area a terminal is drawn into. Never zero: vt100 and
 /// ConPTY both reject empty terminals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaneSize {

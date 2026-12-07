@@ -18,11 +18,14 @@ const KEYS: &[(&str, &str)] = &[
     ("o", "switch repo / worktree / agent (type to filter)"),
     ("O", "open a folder (ctrl-b there browses the drives)"),
     ("r", "rename agent or worktree"),
-    ("x", "stop agent / remove worktree / remove repo"),
+    ("x", "close terminal / stop agent / remove worktree or repo"),
     ("h", "hand off: agent writes a note, a fresh agent continues"),
+    ("t", "open a terminal: splits the focused pane"),
+    ("0", "next pane (agent, terminals)"),
+    ("l", "show all panes / one at a time (layered)"),
     ("[", "scroll back and copy (copy mode)"),
     ("z", "hide or show the sidebar"),
-    ("t", "themes"),
+    ("T", "themes"),
     ("q", "quit"),
 ];
 
@@ -50,7 +53,7 @@ impl Help {
         let mut lines = vec![
             Line::raw(""),
             Line::from(vec![
-                Span::styled("Every key goes to the agent. Press ", t.text()),
+                Span::styled("Every key goes to the focused pane. Press ", t.text()),
                 t.key(self.prefix.clone()),
                 Span::styled(" first, then:", t.text()),
             ]),
@@ -58,8 +61,8 @@ impl Help {
         ];
         lines.extend(KEYS.iter().map(|(k, what)| Line::from(vec![t.key_dim(format!("{k:^7}")), Span::styled(format!("  {what}"), t.text())])));
         lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled(format!("{} twice sends it to the agent.", self.prefix), t.dimmed())));
-        lines.push(Line::from(Span::styled("Mouse: wheel scrolls back, drag copies, click picks an agent.", t.dimmed())));
+        lines.push(Line::from(Span::styled(format!("{} twice sends it to the focused pane.", self.prefix), t.dimmed())));
+        lines.push(Line::from(Span::styled("Mouse: wheel scrolls back, drag copies, click picks an agent or pane.", t.dimmed())));
         f.render_widget(Paragraph::new(lines), inner);
     }
 }

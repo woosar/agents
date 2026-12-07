@@ -11,9 +11,12 @@ pub enum WorktreeRole {
     Main,
     /// One added with `git worktree add`.
     Linked,
+    /// Not a checkout at all: a folder outside any repository.
+    Folder,
 }
 
-/// One entry of `git worktree list --porcelain`.
+/// A directory agents work in: one entry of `git worktree list --porcelain`, or a
+/// plain folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Worktree {
     path: PathBuf,
@@ -52,12 +55,21 @@ impl Worktree {
         out
     }
 
+    /// A folder that belongs to no repository.
+    pub fn folder(path: &Path) -> Self {
+        Worktree { path: path.to_path_buf(), role: WorktreeRole::Folder, branch: None, prunable: None }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     pub fn is_main(&self) -> bool {
         self.role == WorktreeRole::Main
+    }
+
+    pub fn is_folder(&self) -> bool {
+        self.role == WorktreeRole::Folder
     }
 
     pub fn branch(&self) -> Option<&str> {
@@ -78,7 +90,7 @@ impl Worktree {
     pub fn display_name(&self) -> String {
         match self.role {
             WorktreeRole::Main => self.branch().unwrap_or("detached").to_string(),
-            WorktreeRole::Linked => self.folder_name(),
+            WorktreeRole::Linked | WorktreeRole::Folder => self.folder_name(),
         }
     }
 
@@ -90,6 +102,7 @@ impl Worktree {
         }
         match (self.role, self.branch()) {
             (WorktreeRole::Main, _) => "main".to_string(),
+            (WorktreeRole::Folder, _) => String::new(),
             (WorktreeRole::Linked, Some(b)) if slug(b) == self.folder_name() => String::new(),
             (WorktreeRole::Linked, Some(b)) => b.to_string(),
             (WorktreeRole::Linked, None) => "detached".to_string(),

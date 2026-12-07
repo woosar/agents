@@ -12,4 +12,6 @@ pub const BOX_ON: &str = "[x]";
 pub const BOX_OFF: &str = "[ ]";
 pub const RADIO_ON: &str = "◉";
 pub const RADIO_OFF: &str = "○";
+pub const BAR_FULL: &str = "█";
+pub const BAR_EMPTY: &str = "░";
 pub const SPINNER: [&str; 4] = ["◐", "◓", "◑", "◒"];

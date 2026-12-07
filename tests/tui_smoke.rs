@@ -1,5 +1,6 @@
 //! Runs the real TUI in a pseudo-terminal: it starts, shows an opened repo with
-//! its worktrees, starts an agent, and quits on prefix + q.
+//! its worktrees, starts an agent, and quits on prefix + q. Also in a folder
+//! outside git.
 
 mod common;
 
@@ -48,4 +49,35 @@ fn starts_shows_the_repo_starts_an_agent_and_quits() {
 
     let state = std::fs::read_to_string(home.join("state.json")).unwrap();
     assert!(state.contains("\"kind\": \"claude\""), "the agent is remembered for next time: {state}");
+}
+
+#[test]
+fn works_in_a_folder_that_is_not_a_git_repo() {
+    let dir = TempDir::new("folder");
+    let home = dir.path().join("home");
+    let notes = dir.path().join("notes");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&notes).unwrap();
+    let (program, args) = if cfg!(windows) { ("cmd.exe", r#"["/k"]"#) } else { ("sh", r#"["-c", "exec sh -i"]"#) };
+    std::fs::write(home.join("config.toml"), format!("[claude]\ncommand = \"{program}\"\nargs = {args}\nhooks = \"off\"\n")).unwrap();
+
+    let mut tui = Tui::start(&home, &notes);
+    tui.wait_for("Start an agent in notes", Duration::from_secs(20));
+    tui.send(b"\r");
+    tui.wait_for("Claude Code · notes", Duration::from_secs(20));
+    tui.wait_for_prompt();
+    tui.send(b"echo hi > made-by-agent.txt\r");
+    tui.wait_until(|| notes.join("made-by-agent.txt").exists(), Duration::from_secs(20));
+    assert!(!tui.screen().contains("elsewhere"), "the agent is listed under its folder:\n{}", tui.screen());
+
+    tui.send(common::CTRL_SPACE);
+    tui.send(b"w");
+    tui.wait_for("not a git repo", Duration::from_secs(10));
+    tui.quit();
+
+    // The folder and its agent are back on the next start.
+    let mut tui = Tui::start(&home, &notes);
+    tui.wait_for("saved from last run", Duration::from_secs(20));
+    assert!(!tui.screen().contains("elsewhere"), "{}", tui.screen());
+    tui.quit();
 }

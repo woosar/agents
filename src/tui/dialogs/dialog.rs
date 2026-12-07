@@ -1,7 +1,7 @@
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyEvent;
 
-use super::{Confirm, DialogOutcome, DirPicker, Help, KindPicker, RenameForm, SwitcherDialog, ThemePicker, WorktreeForm};
+use super::{Confirm, DialogOutcome, DirPicker, Help, KindPicker, PlacementPicker, RenameForm, SwitcherDialog, ThemePicker, WorktreeForm};
 use crate::style::Theme;
 
 /// The dialog currently open over the screen.
@@ -14,6 +14,7 @@ pub enum Dialog {
     Rename(RenameForm),
     Confirm(Confirm),
     Theme(ThemePicker),
+    Placement(PlacementPicker),
     Help(Help),
 }
 
@@ -27,6 +28,7 @@ impl Dialog {
             Dialog::Rename(d) => d.handle_key(key),
             Dialog::Confirm(d) => d.handle_key(key),
             Dialog::Theme(d) => d.handle_key(key),
+            Dialog::Placement(d) => d.handle_key(key),
             Dialog::Help(d) => d.handle_key(),
         }
     }
@@ -38,7 +40,7 @@ impl Dialog {
             Dialog::Switcher(d) => d.paste(text),
             Dialog::WorktreeForm(d) => d.paste(text),
             Dialog::Rename(d) => d.paste(text),
-            Dialog::KindPicker(_) | Dialog::Confirm(_) | Dialog::Theme(_) | Dialog::Help(_) => {}
+            Dialog::KindPicker(_) | Dialog::Confirm(_) | Dialog::Theme(_) | Dialog::Placement(_) | Dialog::Help(_) => {}
         }
     }
 
@@ -51,6 +53,7 @@ impl Dialog {
             Dialog::Rename(d) => d.draw(f, t),
             Dialog::Confirm(d) => d.draw(f, t),
             Dialog::Theme(d) => d.draw(f, t),
+            Dialog::Placement(d) => d.draw(f, t),
             Dialog::Help(d) => d.draw(f, t),
         }
     }

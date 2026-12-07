@@ -9,7 +9,7 @@ use crate::agents::AgentKind;
 #[derive(Debug, Clone, Parser)]
 #[command(version, about)]
 pub struct Cli {
-    /// A repository (or any folder inside one, or one of its worktrees) to add on start.
+    /// A folder to add on start. One inside a git repository or worktree adds the whole repository.
     path: Option<PathBuf>,
 
     #[command(subcommand)]
@@ -32,6 +32,10 @@ pub enum Command {
     /// generated hook configuration; reads the event's JSON from stdin).
     #[command(hide = true)]
     Hook { kind: AgentKind, event: String },
+    /// Forwards the account's usage from Claude Code to the running TUI (used by
+    /// the generated settings; reads the status line JSON from stdin).
+    #[command(hide = true)]
+    Statusline,
     /// Hands this agent's work to a fresh agent (run by the agent itself, from
     /// inside the TUI): the TUI starts a new agent of the same kind in the same
     /// folder and gives it the note as its first prompt.

@@ -5,6 +5,7 @@ use ratatui::crossterm::event::Event;
 use crate::agents::AgentId;
 use crate::fleet::{Generation, ProcessEvents};
 use crate::ipc::AgentMessage;
+use crate::shells::ShellId;
 
 /// Everything the event loop reacts to, from the input thread, PTY threads and
 /// the IPC listener.
@@ -13,7 +14,10 @@ pub enum AppEvent {
     Input(Event),
     Output(AgentId, Generation, Vec<u8>),
     Exited(AgentId, Generation, Option<u32>),
-    /// A hook or `agents handoff` reporting from inside an agent's process tree.
+    /// Output of a terminal open next to an agent.
+    ShellOutput(AgentId, ShellId, Vec<u8>),
+    ShellExited(AgentId, ShellId, Option<u32>),
+    /// A hook, status line or `agents handoff` reporting from inside an agent's process tree.
     Agent(AgentId, AgentMessage),
 }
 

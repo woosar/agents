@@ -1,15 +1,16 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 
 use super::git_command::{git, is_within, same_path};
 use super::slug::slug;
 use super::{BranchCandidate, Worktree};
 
-/// A git repository with all of its worktrees. Opened from any of its checkouts.
+/// A git repository with all of its worktrees, opened from any of its checkouts;
+/// or a plain folder outside git, which counts as its own only worktree.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Repo {
-    /// The main worktree's directory; identifies the repo.
+    /// The main worktree's directory (or the plain folder); identifies the repo.
     root: PathBuf,
     name: String,
     worktrees: Vec<Worktree>,
@@ -17,12 +18,18 @@ pub struct Repo {
 
 impl Repo {
     /// Opens the repository `path` belongs to. `path` may be the main checkout, a
-    /// linked worktree or any directory inside one.
+    /// linked worktree or any directory inside one. Outside git, opens the folder
+    /// itself.
     pub fn open(path: &Path) -> Result<Self> {
         if !path.is_dir() {
             bail!("{} is not a directory", path.display());
         }
-        let worktrees = list_worktrees(path).with_context(|| format!("{} is not inside a git repository", path.display()))?;
+        let worktrees = match list_worktrees(path) {
+            Ok(worktrees) => worktrees,
+            // A repository git can't read is a problem to report, not a plain folder.
+            Err(e) if path.ancestors().any(has_git) => return Err(e.context(format!("reading the git repository of {}", path.display()))),
+            Err(_) => vec![Worktree::folder(path)],
+        };
         let Some(main) = worktrees.first() else {
             bail!("git listed no worktrees for {}", path.display());
         };
@@ -31,10 +38,29 @@ impl Repo {
         Ok(Repo { root, name, worktrees })
     }
 
-    /// Re-reads the worktree list.
+    /// Re-reads the worktree list. A plain folder becomes a repository once it
+    /// was made one (`git init`).
     pub fn refresh(&mut self) -> Result<()> {
-        self.worktrees = list_worktrees(&self.root)?;
+        if self.is_git() {
+            self.worktrees = list_worktrees(&self.root)?;
+        } else if has_git(&self.root) {
+            let worktrees = list_worktrees(&self.root)?;
+            if worktrees.first().is_some_and(|main| same_path(main.path(), &self.root)) {
+                self.worktrees = worktrees;
+            }
+        }
         Ok(())
+    }
+
+    /// Whether this is a git repository and not just a folder.
+    pub fn is_git(&self) -> bool {
+        !self.worktrees.iter().any(Worktree::is_folder)
+    }
+
+    /// The repo and worktree of `repos` that `path` lies in. The deepest one wins:
+    /// a listed folder may contain listed repos.
+    pub fn locate<'a>(repos: &'a [Repo], path: &Path) -> Option<(&'a Repo, &'a Worktree)> {
+        repos.iter().filter_map(|r| Some((r, r.worktree_containing(path)?))).max_by_key(|(_, w)| w.path().as_os_str().len())
     }
 
     pub fn root(&self) -> &Path {
@@ -136,6 +162,11 @@ impl Repo {
     }
 }
 
+/// Whether `dir` has a `.git` of its own: a directory, or a file in a linked worktree.
+fn has_git(dir: &Path) -> bool {
+    dir.join(".git").exists()
+}
+
 fn list_worktrees(path: &Path) -> Result<Vec<Worktree>> {
     let text = match git(path, &["worktree", "list", "--porcelain", "-z"]) {
         Ok(text) => text,
@@ -193,10 +224,40 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_folder_is_not_a_repo() {
+    fn a_plain_folder_opens_as_itself_until_it_becomes_a_repo() {
+        let dir = std::env::temp_dir().join(format!("agents-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let mut folder = Repo::open(&dir).unwrap();
+        assert!(!folder.is_git());
+        assert!(same_path(folder.root(), &dir));
+        assert!(folder.worktree_containing(&dir.join("sub")).is_some_and(Worktree::is_folder));
+        folder.refresh().unwrap();
+        assert!(!folder.is_git());
+        run(&dir, &["init", "-q", "-b", "main"]);
+        folder.refresh().unwrap();
+        assert!(folder.is_git());
+        assert_eq!(folder.main_branch(), Some("main"));
+        assert!(Repo::open(&dir.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_broken_repository_is_reported_and_not_opened_as_a_folder() {
         let dir = std::env::temp_dir().join(format!("agents-test-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".git"), "gitdir: nowhere").unwrap();
         assert!(Repo::open(&dir).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_repo_inside_a_listed_folder_keeps_its_own_agents() {
+        let (dir, repo) = fixture();
+        let repos = [Repo::open(&dir).unwrap(), Repo::open(&repo).unwrap()];
+        let root_of = |path: &Path| Repo::locate(&repos, path).map(|(r, _)| r.root().to_path_buf());
+        assert!(same_path(&root_of(&repo.join("src")).unwrap(), &repo));
+        assert!(same_path(&root_of(&dir.join("notes")).unwrap(), &dir));
+        assert_eq!(Repo::locate(&repos, Path::new("/elsewhere")), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -9,12 +9,12 @@ use crate::fleet::{Agent, Conversation, NewAgent, handoff};
 use crate::git::{BranchCleanup, Force, GitPlan, Repo, is_within, same_path};
 use crate::ipc::HandoffRequest;
 use crate::notify::Notifier;
+use crate::shells::{PaneId, Placement, Shell, ShellId};
 use crate::status::AgentStatus;
 use crate::style::Palette;
-use crate::terminal::PaneSize;
 use crate::tui::dialogs::{Choice, Confirm, Dialog, KindPicker, Tone};
 use crate::tui::sidebar::TreeRow;
-use crate::tui::{AppCommand, Mode};
+use crate::tui::{AppCommand, AppEvent, Mode};
 
 impl<N: Notifier> App<N> {
     pub fn run_command(&mut self, command: AppCommand) {
@@ -34,6 +34,8 @@ impl<N: Notifier> App<N> {
                 self.save_state();
             }
             AppCommand::StopAgent(id) => self.stop_agent(id),
+            AppCommand::OpenShell { agent, placement } => self.open_shell(agent, placement),
+            AppCommand::CloseShell { agent, shell } => self.close_shell(agent, shell),
             AppCommand::RemoveRepo(root) => self.remove_repo(&root),
             AppCommand::PreviewTheme(palette) => self.theme = self.theme.with_palette(palette),
             AppCommand::SetTheme(palette) => self.set_theme(palette),
@@ -41,7 +43,7 @@ impl<N: Notifier> App<N> {
         }
     }
 
-    /// Adds the repo `dir` belongs to, then offers to start an agent where `dir`
+    /// Adds the repo `dir` belongs to (outside git, `dir` itself), then offers to start an agent where `dir`
     /// is (or shows the agent already there).
     fn add_repo(&mut self, dir: &Path) {
         let repo = match Repo::open(dir) {
@@ -60,8 +62,9 @@ impl<N: Notifier> App<N> {
         let Some(wt_path) = self.locate(dir).map(|(_, w)| w.path().to_path_buf()) else {
             return;
         };
-        self.cursor = Some(TreeRow::Worktree { repo: root, path: wt_path.clone() });
-        match self.agents.iter().find(|a| is_within(a.cwd(), &wt_path)).map(Agent::id) {
+        let is_git = self.repo(&root).is_some_and(Repo::is_git);
+        self.cursor = Some(if is_git { TreeRow::Worktree { repo: root, path: wt_path.clone() } } else { TreeRow::Repo(root) });
+        match self.agents.iter().find(|a| self.shares_worktree(a.cwd(), &wt_path)).map(Agent::id) {
             Some(id) => self.activate(id),
             None => {
                 let place = self.place_label(&wt_path);
@@ -73,12 +76,12 @@ impl<N: Notifier> App<N> {
     /// Opens the agent picker for a folder.
     pub fn choose_agent_kind(&mut self, cwd: PathBuf, conversation: Conversation) {
         let place = self.place_label(&cwd);
-        let neighbours = self.running_agents_in(&cwd);
+        let neighbours = self.running_agents_with(&cwd);
         self.mode = Mode::Dialog(Dialog::KindPicker(KindPicker::new(cwd, place, neighbours, conversation)));
     }
 
     fn start_agent(&mut self, cwd: PathBuf, kind: AgentKind, conversation: Conversation, now: Instant) {
-        let neighbours = self.running_agents_in(&cwd);
+        let neighbours = self.running_agents_with(&cwd);
         let name = self.next_name(kind.label());
         let id = self.allocate_id();
         let new = NewAgent::new(id, kind, name, cwd).with_conversation(conversation);
@@ -293,12 +296,60 @@ impl<N: Notifier> App<N> {
         Confirm::new(format!("Remove worktree {folder}?"), message, choices)
     }
 
-    fn remove_repo(&mut self, root: &Path) {
-        let Some(repo) = self.repo(root).cloned() else {
+    /// Opens a terminal in the agent's folder, next to its focused pane, and
+    /// focuses it.
+    fn open_shell(&mut self, id: AgentId, placement: Placement) {
+        self.placement = placement;
+        self.next_shell = self.next_shell.next();
+        let (shell_id, area, command) = (self.next_shell, self.layout.pane, self.shell.clone());
+        let (out, exit) = (self.events.clone(), self.events.clone());
+        let Some(agent) = self.agent_mut(id) else {
             return;
         };
-        let inside = |dir: &Path| repo.worktrees().iter().any(|w| is_within(dir, w.path()));
-        self.agents.retain(|a| !inside(a.cwd()));
+        let Some(slot) = agent.shells().slot(shell_id, placement, area) else {
+            return self.flash("no room to split this pane; try the other direction or layered");
+        };
+        let opened = Shell::open(
+            shell_id,
+            &command,
+            agent.cwd(),
+            slot.size(),
+            move |bytes| out.send(AppEvent::ShellOutput(id, shell_id, bytes)),
+            move |code| exit.send(AppEvent::ShellExited(id, shell_id, code)),
+        );
+        match opened {
+            Ok(shell) => agent.shells_mut().add(shell, slot),
+            Err(e) => self.flash_error(format!("could not open a terminal ({}): {e:#}", command.label())),
+        }
+    }
+
+    fn close_shell(&mut self, id: AgentId, shell: ShellId) {
+        if let Some(agent) = self.agent_mut(id) {
+            drop(agent.shells_mut().remove(shell));
+        }
+    }
+
+    /// The shell ended by itself (`exit`): its pane closes.
+    pub fn on_shell_exit(&mut self, id: AgentId, shell: ShellId, code: Option<u32>) {
+        let Some(agent) = self.agent_mut(id) else {
+            return;
+        };
+        let was_focused = agent.shells().focus() == PaneId::Shell(shell);
+        if agent.shells_mut().remove(shell).is_none() {
+            return;
+        }
+        // Copy mode worked on the screen that is gone now.
+        if was_focused && self.active == Some(id) && matches!(self.mode, Mode::Copy(_)) {
+            self.mode = Mode::Normal;
+        }
+        if let Some(code) = code.filter(|&c| c != 0) {
+            self.flash(format!("terminal closed with exit code {code}"));
+        }
+    }
+
+    fn remove_repo(&mut self, root: &Path) {
+        let gone: Vec<AgentId> = self.agents_of_repo(root).into_iter().map(Agent::id).collect();
+        self.agents.retain(|a| !gone.contains(&a.id()));
         let agents = &self.agents;
         self.recent_agents.retain(|&r| agents.iter().any(|a| a.id() == r));
         if self.active.is_some_and(|id| self.agent(id).is_none()) {
@@ -316,12 +367,12 @@ impl<N: Notifier> App<N> {
         self.save_state();
     }
 
-    pub fn resume(&mut self, id: AgentId, pane: PaneSize, now: Instant) {
+    pub fn resume(&mut self, id: AgentId, now: Instant) {
         let (launch, events) = (self.launch.clone(), self.events.clone());
         let Some(agent) = self.agent_mut(id) else {
             return;
         };
-        if let Err(e) = agent.resume(&launch, pane, &events, now) {
+        if let Err(e) = agent.resume(&launch, &events, now) {
             let name = agent.name().to_string();
             self.flash_error(format!("could not resume {name}: {e:#}"));
         }
