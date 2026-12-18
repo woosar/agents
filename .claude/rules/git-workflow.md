@@ -1,4 +1,5 @@
 # Git and GitHub Workflow
+<!-- dev-workflow 0.9.2 -->
 
 How work moves from an idea to `master` in this repo: issues, branches, commits, pushes and pull requests. Use `gh` for every GitHub operation.
 
@@ -16,6 +17,25 @@ How work moves from an idea to `master` in this repo: issues, branches, commits,
 - Never create, move or delete version tags, never publish a release and never change a version number, even when you are told to. `.github/workflows/tag-on-merge.yml` does all of it after a merge, and a tag from anywhere else makes it count from the wrong version. If a version is missing or wrong, find out why the workflow failed and fix that through a pull request.
 - Never rename a branch, locally or on the remote. Older branches that don't follow the naming scheme keep their names.
 - Force-pushing is allowed on your own issue's branch, never on `master`.
+
+## Before you start
+
+Before you read code, plan or create a branch, check that the local `master` matches GitHub. Otherwise you plan against old code and may follow outdated rules.
+
+```sh
+git fetch origin
+git rev-list --left-right --count master...origin/master
+```
+
+The first number counts commits that are only local, the second commits that are only on GitHub.
+
+- **`0 0`:** up to date, carry on.
+- **Only behind** (`0` and a number): fast-forward it. If `master` is checked out, run `git merge --ff-only origin/master`. If another branch is checked out, run `git fetch origin master:master`. If this file or another rule changed with it, read it again.
+- **Local commits** (the first number isn't `0`): show them to the user with `git log --oneline origin/master..master` and ask what to do. Never push, reset or rebase them on your own.
+- **Git refuses because of uncommitted changes:** leave them alone and tell the user. Never stash or discard them. Read the current code from `origin/master` instead, for example with `git show origin/master:<file>`.
+- **The fetch fails:** tell the user that you couldn't check. The numbers are then from the last fetch, so don't claim that `master` is up to date.
+
+With worktrees, `master` is usually checked out in the main checkout, so the merge has to run there. The main session does this check before it starts an agent, and the agent doesn't repeat it.
 
 ## Issues
 
@@ -42,7 +62,9 @@ gh issue create --title "Search in copy mode" --label enhancement --body-file <f
 
 Issues are often too vague to build from. When you are told to work on an existing issue ("address issue 12"), go into plan mode and interview the user until there is a plan, without being asked to and even if the issue looks simple. Skip this only if the user says so, or if you filed the issue in this conversation for a change you had already discussed.
 
-1. **Update the skills.** The interview uses the plugin `mattpocock-skills`. If it is installed, run this first, because plan mode allows no changes:
+Do the check in "Before you start" above first, because plan mode allows no changes. Then:
+
+1. **Update the skills.** The interview uses the plugin `mattpocock-skills`. If it is installed, run this before plan mode too:
 
    ```sh
    claude plugin marketplace update claude-plugins-official
@@ -82,7 +104,7 @@ Name new branches `<type>/<issue>-<kebab-case-summary>`:
 - `chore/<n>-...`: tooling, settings, generated files, dependencies
 - `docs/<n>-...`: documentation only
 
-Branch from an up-to-date `master`. One branch per issue.
+Branch from `master` once it is up to date; see "Before you start" above. One branch per issue.
 
 ### Worktrees
 
